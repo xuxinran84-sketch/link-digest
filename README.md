@@ -2,6 +2,8 @@
 
 读取 `links.txt` 里的网址列表，逐个抓取网页正文，调用 DeepSeek 生成"一句话摘要 + 3 个要点"，最后输出 Markdown 表格到 `report.md`。
 
+![示例输出](preview.png)
+
 ## 环境要求
 
 - Python 3.8 及以上（已在 3.11.9 验证）
