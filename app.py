@@ -4,6 +4,7 @@
 render_report）；这里只负责输入、进度、卡片/表格两种视图与页面内的结果缓存。
 """
 
+import datetime
 import html
 import os
 
@@ -19,6 +20,42 @@ MARKDOWN_KEY = "markdown"
 VIEW_CARDS = "卡片（手机友好）"
 VIEW_TABLE = "表格（桌面）"
 STATUS_COLORS = {"OK": "#1f883d", "THIN": "#bc4c00", "FAILED": "#cf222e"}
+DAILY_LIMIT = 3
+QUOTA_DATE_KEY = "quota_date"
+QUOTA_USED_KEY = "quota_used"
+
+
+def get_api_key():
+    """读 DeepSeek 密钥：优先 Streamlit Secrets（云端），其次环境变量（本地 .env）。
+
+    没有 secrets.toml 时访问 st.secrets 本身就会抛异常，所以整段兜住；都拿不到返回 None。
+    拿到后统一写回 os.environ：fetch.summarize() 是从环境变量取 key 的，
+    这样“只在 Secrets 里配 key”的云端也能正常调模型。
+    """
+    try:
+        key = st.secrets["DEEPSEEK_API_KEY"]
+    except Exception:  # 没有 secrets.toml，或文件里没有这个键
+        key = None
+    if not key:
+        key = os.getenv("DEEPSEEK_API_KEY")
+    if not key:
+        return None
+    os.environ["DEEPSEEK_API_KEY"] = key
+    return key
+
+
+def daily_used():
+    """今天已经用掉的生成次数；日期变了（跨天）就重置为 0。"""
+    today = datetime.date.today().isoformat()
+    if st.session_state.get(QUOTA_DATE_KEY) != today:
+        st.session_state[QUOTA_DATE_KEY] = today
+        st.session_state[QUOTA_USED_KEY] = 0
+    return st.session_state[QUOTA_USED_KEY]
+
+
+def bump_daily_used():
+    """真正开始一次生成时记一次账。"""
+    st.session_state[QUOTA_USED_KEY] = daily_used() + 1
 
 
 def show_status(status):
@@ -80,10 +117,10 @@ view = st.radio(
     label_visibility="collapsed",
 )
 
-if not os.getenv("DEEPSEEK_API_KEY"):
+if not get_api_key():
     st.error(
-        "没读到 DEEPSEEK_API_KEY：请在项目根目录的 .env 里写入 "
-        "DEEPSEEK_API_KEY=sk-... ，保存后刷新页面。没有密钥时每条都会记为 FAILED。"
+        "没读到 DEEPSEEK_API_KEY：本地请写在项目根目录的 .env，"
+        "部署到 Streamlit Cloud 时配在 Secrets 里；没有密钥时每条都会记为 FAILED。"
     )
 
 raw = st.text_area(
@@ -97,7 +134,13 @@ if len(urls) > MAX_LINKS:
     st.warning(f"最多处理 {MAX_LINKS} 个链接，已截断后面的 {len(urls) - MAX_LINKS} 个")
     urls = urls[:MAX_LINKS]
 
-if st.button("开始生成", type="primary", disabled=not urls):
+used = daily_used()
+quota_left = DAILY_LIMIT - used
+if quota_left <= 0:
+    st.warning(f"今日 {DAILY_LIMIT} 次免费额度已用完，明天再来")
+
+if st.button("开始生成", type="primary", disabled=not urls or quota_left <= 0):
+    bump_daily_used()  # 点了按钮、真要开始处理，才扣一次额度
     total, rows = len(urls), []
     bar = st.progress(0.0, text=f"准备处理 {total} 个链接…")
 
@@ -113,6 +156,9 @@ if st.button("开始生成", type="primary", disabled=not urls):
     st.session_state[ROWS_KEY] = rows
     st.session_state[URLS_KEY] = tuple(urls)
     st.session_state[MARKDOWN_KEY] = render_report(rows)  # 时间戳只取一次，重跑不抖动
+
+    if st.session_state[QUOTA_USED_KEY] >= DAILY_LIMIT:
+        st.rerun()  # 额度刚用完：立刻重跑，让按钮变 disabled、提示出现在按钮上方
 
 rows = st.session_state.get(ROWS_KEY)
 if not rows:
