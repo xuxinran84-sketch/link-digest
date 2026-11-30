@@ -110,6 +110,11 @@ load_dotenv()  # fetch.py 导入时已读过一次；这里再读，方便运行
 
 st.title("链接摘要对比表")
 
+# 临时诊断（查完删）：只看长度和是否纯 ASCII，绝不打印 key 内容
+key = get_api_key()
+if key:
+    st.caption(f"key 校验：长度 {len(key)}，纯 ASCII = {key.isascii()}")
+
 view = st.radio(
     "视图",
     [VIEW_CARDS, VIEW_TABLE],
