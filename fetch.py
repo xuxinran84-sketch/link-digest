@@ -1,0 +1,222 @@
+import datetime
+import json
+import os
+import sys
+from pathlib import Path
+
+import requests
+from bs4 import BeautifulSoup
+from dotenv import load_dotenv
+
+load_dotenv()
+
+LINKS_FILE = "links.txt"
+TIMEOUT = 15
+PREVIEW_LEN = 200
+THIN_MIN_CHARS = 300
+THIN_TEMPLATE_MAX_CHARS = 800
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/124.0 Safari/537.36"
+    )
+}
+REMOVE_TAGS = ["script", "style", "nav", "footer"]
+
+REPORT_FILE = "report.md"
+CIRCLED = "①②③"
+
+API_URL = "https://api.deepseek.com/chat/completions"
+MODEL = "deepseek-chat"
+MAX_BODY_CHARS = 3000
+SUMMARY_PROMPT = (
+    "你是网页摘要助手。阅读下面的网页正文，只返回 JSON，不要任何多余文字、解释或代码块标记。\n"
+    '格式：{"summary": "一句话摘要", "points": ["要点1", "要点2", "要点3"]}\n'
+    "要求：摘要不超过 40 字；points 固定 3 个，每个不超过 20 字。"
+)
+
+
+def load_links(path):
+    """读 links.txt，每行一个网址，跳过空行。"""
+    if not Path(path).exists():
+        raise FileNotFoundError(f"找不到 {path}，请先创建并写入网址")
+
+    links = []
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            url = line.strip()
+            if url:
+                links.append(url)
+    return links
+
+
+def clean_text(text):
+    """把多行文本压成一行，去掉多余空白。"""
+    lines = [line.strip() for line in text.splitlines()]
+    return " ".join(line for line in lines if line)
+
+
+def extract_page(html):
+    """从 HTML 里提取标题和正文纯文本。"""
+    soup = BeautifulSoup(html, "html.parser")
+
+    for tag in soup(REMOVE_TAGS):
+        tag.decompose()
+
+    title = clean_text(soup.title.get_text()) if soup.title else ""
+    if not title:
+        title = "(无标题)"
+
+    body = clean_text(soup.get_text(separator="\n"))
+    return title, body
+
+
+def fetch_one(url):
+    """抓取一个网址，返回 (标题, 正文)。出错时抛异常。"""
+    resp = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
+    resp.raise_for_status()
+    resp.encoding = resp.apparent_encoding
+    return extract_page(resp.text)
+
+
+def detect_thin(body):
+    """只看正文本身的信号，判断是否"内容过少"：返回原因字符串，正常时返回空串。
+
+    两档判定，互不叠加：
+    - 字数 < 300：直接 THIN（工具页/登录墙/JS 渲染都长这样）；
+    - 300 ≤ 字数 < 800 且含 "{{" / "}}"：THIN（模板残留通常没被渲染成正文）。
+    字数 ≥ 800 时不再看模板符号，避免误伤正文里本来就带模板语法的长页面。
+    """
+    if len(body) < THIN_MIN_CHARS:
+        return f"正文仅 {len(body)} 字，可能是工具页/需登录/JS 渲染之一"
+    if len(body) < THIN_TEMPLATE_MAX_CHARS and ("{{" in body or "}}" in body):
+        return "疑似前端模板残留"
+    return ""
+
+
+def summarize(title, body):
+    """让模型给正文做摘要 + 3 个要点，返回 (摘要, 要点列表)。"""
+    key = os.getenv("DEEPSEEK_API_KEY")
+    if not key:
+        raise RuntimeError("没读到 DEEPSEEK_API_KEY（检查 .env）")
+
+    text = body[:MAX_BODY_CHARS]  # 太长就截断，避免超出上下文
+    body_payload = {
+        "model": MODEL,
+        "messages": [
+            {"role": "system", "content": SUMMARY_PROMPT},
+            {"role": "user", "content": f"标题：{title}\n\n正文：{text}"},
+        ],
+        "temperature": 0,
+        "response_format": {"type": "json_object"},
+    }
+    resp = requests.post(
+        API_URL,
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        json=body_payload,
+        timeout=60,
+    )
+    resp.raise_for_status()
+    content = resp.json()["choices"][0]["message"]["content"]
+
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        print(f"    原始返回：{content}")
+        raise ValueError("模型返回的不是合法 JSON")
+
+    summary = str(data.get("summary", "")).strip()
+    raw_points = data.get("points") or []
+    if isinstance(raw_points, str):
+        raw_points = [raw_points]
+    points = [str(p).strip() for p in raw_points if str(p).strip()]
+    if not summary or not points:
+        print(f"    原始返回：{content}")
+        raise ValueError("JSON 里缺 summary 或 points")
+    return summary, points[:3]
+
+
+def escape_cell(text):
+    """表格单元格里的竖线和换行会撑坏 Markdown 表格。"""
+    return text.replace("|", "／").replace("\n", " ").replace("\r", " ").strip()
+
+
+def format_points(points):
+    """把要点连成一行：①… ②… ③…"""
+    return " ".join(f"{CIRCLED[i]}{point}" for i, point in enumerate(points[:len(CIRCLED)]))
+
+
+def write_report(rows):
+    """把结果写成 report.md（Markdown 表格）。"""
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    lines = [
+        "# 网页抓取与摘要报告",
+        "",
+        f"生成时间：{now}",
+        "",
+        "| 序号 | 标题 | 一句话摘要 | 3 个要点 | 状态 |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+
+    for index, title, summary, points, status in rows:
+        lines.append(
+            f"| {index} | {escape_cell(title)} | {escape_cell(summary)} "
+            f"| {escape_cell(format_points(points))} | {escape_cell(status)} |"
+        )
+
+    with open(REPORT_FILE, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    print(f"\n已写入 {REPORT_FILE}")
+
+
+def main():
+    links = load_links(LINKS_FILE)
+    if not links:
+        print("links.txt 里没有可用的网址")
+        return
+
+    rows = []
+
+    for index, url in enumerate(links, start=1):
+        try:
+            title, body = fetch_one(url)
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+            print(f"{index} | FAILED | {url} | {reason}")
+            rows.append((index, url, "", [], f"FAILED {reason}"))
+            continue
+
+        thin_reason = detect_thin(body)
+
+        print(f"{index} | {title} | {len(body)} 字 | {body[:PREVIEW_LEN]}")
+        if thin_reason:
+            print(f"    THIN：{thin_reason}")
+
+        if not body.strip():
+            # 正文为空时摘要没有输入，直接记录信号，不去调用模型
+            print("    跳过摘要：正文为空")
+            rows.append((index, title, "", [], f"THIN {thin_reason}"))
+            continue
+
+        try:
+            summary, points = summarize(title, body)
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+            print(f"{index} | FAILED | 摘要生成 | {reason}")
+            rows.append((index, title, "", [], f"FAILED {reason}"))
+            continue
+
+        print(f"    摘要：{summary}")
+        for n, point in enumerate(points, start=1):
+            print(f"    要点{n}：{point}")
+
+        status = f"THIN {thin_reason}" if thin_reason else "OK"
+        rows.append((index, title, summary, points, status))
+
+    write_report(rows)
+
+
+if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    main()
