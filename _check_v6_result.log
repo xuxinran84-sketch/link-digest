@@ -1,0 +1,24 @@
+  对照：原始中文 URL 直接 prepare → 本机 requests 会自动百分号编码，未报错（云端是否报错取决于部署环境的 requests/urllib3 版本）
+[PASS] quote 之后可以正常 prepare：https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87%E7%9B%AE%E5%BD%95
+[PASS] 传给 fetch_one 的是编码后的 URL：'https://zh.wikipedia.org/wiki/%E4%B8%AD%E6%96%87%E7%9B%AE%E5%BD%95'
+[PASS] 发给 requests 的 URL 是纯 ASCII：True
+[PASS] 中文 URL 这一行状态为 'OK'（没有编码错）
+[PASS] 纯中文无链接行的状态：'FAILED 没有识别到有效链接'
+[PASS] 纯中文无链接行没有发起抓取（fetch_one 调用 0 次）
+[PASS] 无链接行的 url 字段为空，不塞原文：''
+[PASS] 非 http(s) 链接的状态：'FAILED 没有识别到有效链接'
+[PASS] 非 http(s) 链接没有发起抓取（fetch_one 调用 0 次）
+[PASS] 纯 ASCII 链接原样传递：'https://example.com/a_b?x=1#f'
+[PASS] 纯 ASCII 链接状态：'OK'
+
+  输入：【分享】Python 官网 https://www.python.org/about/ 这个页面把语言特性讲得很清楚，值得一看
+  url='https://www.python.org/about/'
+  title='About Python™ | Python.org'
+  body_len=2736  status='OK'
+  summary='Python官网介绍其强大、快速、易学、开源等特点及入门资源'
+  points=['强大快速、跨平台、易学且开源', '提供初学者指南与代码示例', 'PyPI海量第三方模块支持多领域']
+[PASS] 中文分享文字真跑一次，状态为 'OK'
+[PASS] 状态里没有出现编码错误
+[PASS] 摘要与 3 个要点正常返回
+
+RESULT: ALL PASS

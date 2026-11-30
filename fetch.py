@@ -4,6 +4,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 from bs4 import BeautifulSoup
@@ -182,7 +183,8 @@ def process_link(index, line):
     """处理一条输入：提取链接 → 抓取 → 内容过少检测 → 摘要，返回一条结构化结果。
 
     单条出错不抛异常，只把原因写进 status（与 report.md 的约定一致）：
-    输入里提取不到链接时 status 记 "FAILED 没有识别到链接"；
+    输入里提取不到链接、或提取到的不是 http(s) 链接时，status 记
+    "FAILED 没有识别到有效链接"，绝不把用户原文当 URL 传给 requests；
     抓取失败时 title 填链接，摘要失败时 title 保留页面标题，要点留空。
     返回 dict：index / url / title / summary / points / status，
     另附 body_len、preview、thin_reason 供命令行打印日志。
@@ -190,7 +192,7 @@ def process_link(index, line):
     url = extract_url(line)
     result = {
         "index": index,
-        "url": url or line,
+        "url": url or "",
         "title": url or line,
         "summary": "",
         "points": [],
@@ -200,13 +202,17 @@ def process_link(index, line):
         "thin_reason": "",
     }
 
-    if not url:
-        # 整段粘贴的文字里都没有链接：只标这一行，其他行照常处理
-        result["status"] = "FAILED 没有识别到链接"
+    if not url or not url.lower().startswith(("http://", "https://")):
+        # 提取不到链接、或不是 http(s)：只标这一行失败，其他行照常处理。
+        # 这里绝不能把原文（可能全是中文）当 URL 传下去，否则 requests 会抛
+        # UnicodeEncodeError: 'latin-1' codec can't encode ...
+        result["status"] = "FAILED 没有识别到有效链接"
         return result
 
+    # 非 ASCII 字符（中文/空格等）先做百分号编码，requests 只接受 ASCII 的 URL
+    safe_url = quote(url, safe=":/?&=#%")
     try:
-        title, body = fetch_one(url)
+        title, body = fetch_one(safe_url)
     except Exception as exc:
         result["status"] = f"FAILED {type(exc).__name__}: {exc}"
         return result
