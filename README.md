@@ -1,6 +1,12 @@
 # 网页抓取与摘要报告
 
-读取 `links.txt` 里的网址列表，逐个抓取网页正文，调用 DeepSeek 生成"一句话摘要 + 3 个要点"，最后输出 Markdown 表格到 `report.md`。
+抓取网页正文，调用 DeepSeek 生成"一句话摘要 + 3 个要点"，输出成一张可对照的 Markdown 表格。
+
+**在线体验：<https://link-digest.streamlit.app>** —— 打开就能用，无需安装、无需配置。
+
+支持两种用法：
+- **网页版**：粘贴链接，即时看到卡片/表格，可下载 Markdown
+- **命令行版**：读 `links.txt`，生成 `report.md`
 
 ![示例输出](preview.png)
 
@@ -60,4 +66,13 @@ DEEPSEEK_API_KEY=sk-你的密钥
 - 摘要只取正文前 3000 字符（`MAX_BODY_CHARS`），超长页面后半部分不参与摘要。
 - 单个网址抓取超时 15 秒、摘要请求超时 60 秒；反爬、需要登录、JS 渲染的站点会失败并在表格中标记 `FAILED`，不会自动重试。
 - 状态列有三种取值：`OK` / `THIN` / `FAILED`；`THIN` 表示正文过少（< 300 字）或疑似前端模板残留（< 800 字且含 `{{` / `}}`），内容可能不适合摘要（正文非空时仍照常生成摘要）。
+- 抖音（`v.douyin.com`）、小红书、需要登录或强 JS 渲染的站点暂不支持，会标记为 `FAILED` / `THIN`。
 - 每次运行都会完整覆盖 `report.md`，历史结果不保留。
+
+## 网页版部署
+
+线上版本跑在 Streamlit Community Cloud，连的是本仓库的 `main` 分支，入口文件 `app.py`。
+
+- API Key 存在 Streamlit 的 **Secrets** 里（`DEEPSEEK_API_KEY = "sk-..."`），不进代码、不进仓库。
+- 每人每天 3 次免费生成额度（按浏览器会话计，换设备/刷新会重置）。
+- 代码 push 到 `main` 后云端自动重新部署；改了 Secrets 后需要在后台 Reboot 才生效。
