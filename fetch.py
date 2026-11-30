@@ -24,6 +24,11 @@ HEADERS = {
 REMOVE_TAGS = ["script", "style", "nav", "footer"]
 
 REPORT_FILE = "report.md"
+REPORT_TITLE = "# 网页抓取与摘要报告"
+REPORT_TABLE_HEAD = [
+    "| 序号 | 标题 | 一句话摘要 | 3 个要点 | 状态 |",
+    "| --- | --- | --- | --- | --- |",
+]
 CIRCLED = "①②③"
 
 API_URL = "https://api.deepseek.com/chat/completions"
@@ -146,26 +151,69 @@ def format_points(points):
     return " ".join(f"{CIRCLED[i]}{point}" for i, point in enumerate(points[:len(CIRCLED)]))
 
 
-def write_report(rows):
-    """把结果写成 report.md（Markdown 表格）。"""
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    lines = [
-        "# 网页抓取与摘要报告",
-        "",
-        f"生成时间：{now}",
-        "",
-        "| 序号 | 标题 | 一句话摘要 | 3 个要点 | 状态 |",
-        "| --- | --- | --- | --- | --- |",
-    ]
+def process_link(index, url):
+    """处理一条链接：抓取 → 内容过少检测 → 摘要，返回一条结构化结果。
 
-    for index, title, summary, points, status in rows:
+    单条出错不抛异常，只把原因写进 status（与 report.md 的约定一致）：
+    抓取失败时 title 填网址，摘要失败时 title 保留页面标题，要点留空。
+    返回 dict：index / url / title / summary / points / status，
+    另附 body_len、preview、thin_reason 供命令行打印日志。
+    """
+    result = {
+        "index": index,
+        "url": url,
+        "title": url,
+        "summary": "",
+        "points": [],
+        "status": "OK",
+        "body_len": 0,
+        "preview": "",
+        "thin_reason": "",
+    }
+
+    try:
+        title, body = fetch_one(url)
+    except Exception as exc:
+        result["status"] = f"FAILED {type(exc).__name__}: {exc}"
+        return result
+
+    result.update(title=title, body_len=len(body), preview=body[:PREVIEW_LEN])
+    result["thin_reason"] = detect_thin(body)
+
+    if not body.strip():
+        # 正文为空时摘要没有输入，直接记录信号，不去调用模型
+        result["status"] = f"THIN {result['thin_reason']}"
+        return result
+
+    try:
+        result["summary"], result["points"] = summarize(title, body)
+    except Exception as exc:
+        result["status"] = f"FAILED {type(exc).__name__}: {exc}"
+        return result
+
+    if result["thin_reason"]:
+        result["status"] = f"THIN {result['thin_reason']}"
+    return result
+
+
+def render_report(rows, generated_at=None):
+    """把结果行渲染成 Markdown 文本（格式与 report.md 一致），不落盘。"""
+    now = generated_at or datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    lines = [REPORT_TITLE, "", f"生成时间：{now}", ""] + REPORT_TABLE_HEAD
+
+    for row in rows:
         lines.append(
-            f"| {index} | {escape_cell(title)} | {escape_cell(summary)} "
-            f"| {escape_cell(format_points(points))} | {escape_cell(status)} |"
+            f"| {row['index']} | {escape_cell(row['title'])} | {escape_cell(row['summary'])} "
+            f"| {escape_cell(format_points(row['points']))} | {escape_cell(row['status'])} |"
         )
 
+    return "\n".join(lines) + "\n"
+
+
+def write_report(rows):
+    """把结果写成 report.md（Markdown 表格）。"""
     with open(REPORT_FILE, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+        f.write(render_report(rows))
     print(f"\n已写入 {REPORT_FILE}")
 
 
@@ -178,40 +226,24 @@ def main():
     rows = []
 
     for index, url in enumerate(links, start=1):
-        try:
-            title, body = fetch_one(url)
-        except Exception as exc:
-            reason = f"{type(exc).__name__}: {exc}"
-            print(f"{index} | FAILED | {url} | {reason}")
-            rows.append((index, url, "", [], f"FAILED {reason}"))
-            continue
+        result = process_link(index, url)
+        rows.append(result)
 
-        thin_reason = detect_thin(body)
+        if result["body_len"]:
+            print(f"{index} | {result['title']} | {result['body_len']} 字 | {result['preview']}")
+        if result["thin_reason"]:
+            print(f"    THIN：{result['thin_reason']}")
 
-        print(f"{index} | {title} | {len(body)} 字 | {body[:PREVIEW_LEN]}")
-        if thin_reason:
-            print(f"    THIN：{thin_reason}")
-
-        if not body.strip():
-            # 正文为空时摘要没有输入，直接记录信号，不去调用模型
+        if result["summary"]:
+            print(f"    摘要：{result['summary']}")
+            for n, point in enumerate(result["points"], start=1):
+                print(f"    要点{n}：{point}")
+        elif result["status"].startswith("FAILED"):
+            failed_at = "摘要生成" if result["body_len"] else url
+            reason = result["status"].split(" ", 1)[1]
+            print(f"{index} | FAILED | {failed_at} | {reason}")
+        else:
             print("    跳过摘要：正文为空")
-            rows.append((index, title, "", [], f"THIN {thin_reason}"))
-            continue
-
-        try:
-            summary, points = summarize(title, body)
-        except Exception as exc:
-            reason = f"{type(exc).__name__}: {exc}"
-            print(f"{index} | FAILED | 摘要生成 | {reason}")
-            rows.append((index, title, "", [], f"FAILED {reason}"))
-            continue
-
-        print(f"    摘要：{summary}")
-        for n, point in enumerate(points, start=1):
-            print(f"    要点{n}：{point}")
-
-        status = f"THIN {thin_reason}" if thin_reason else "OK"
-        rows.append((index, title, summary, points, status))
 
     write_report(rows)
 
