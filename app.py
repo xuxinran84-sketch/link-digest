@@ -1,9 +1,10 @@
 """链接摘要对比表：Streamlit 网页版。
 
 抓取、内容过少检测、摘要、Markdown 渲染全部复用 fetch.py（见 process_link /
-render_report）；这里只负责输入、进度展示、表格与页面内的结果缓存。
+render_report）；这里只负责输入、进度、卡片/表格两种视图与页面内的结果缓存。
 """
 
+import html
 import os
 
 import streamlit as st
@@ -15,11 +16,69 @@ MAX_LINKS = 5
 ROWS_KEY = "rows"
 URLS_KEY = "urls"
 MARKDOWN_KEY = "markdown"
+VIEW_CARDS = "卡片（手机友好）"
+VIEW_TABLE = "表格（桌面）"
+STATUS_COLORS = {"OK": "#1f883d", "THIN": "#bc4c00", "FAILED": "#cf222e"}
+
+
+def show_status(status):
+    """状态一行：OK 绿 / THIN 橙 / FAILED 红，失败原因跟在标签后面。"""
+    kind = status.split(" ", 1)[0]
+    color = STATUS_COLORS.get(kind, "#6b7280")
+    badge = (
+        f'<span style="background:{color};color:#fff;padding:1px 8px;'
+        f'border-radius:10px;font-size:0.8rem;font-weight:600">{html.escape(kind)}</span>'
+    )
+    detail = html.escape(status[len(kind):].strip())
+    st.markdown(f"{badge} {detail}" if detail else badge, unsafe_allow_html=True)
+
+
+def show_cards(rows):
+    """手机友好视图：一条链接一张卡，标题加粗可换行不截断，要点默认折叠。"""
+    for row in rows:
+        with st.container(border=True):
+            st.markdown(f"**{row['index']}. {html.escape(row['title'])}**")
+            show_status(row["status"])
+            if row["summary"]:
+                st.write(row["summary"])
+            else:
+                st.caption("（没有摘要）")
+            with st.expander("3 个要点", expanded=False):
+                if row["points"]:
+                    for point in row["points"]:
+                        st.markdown(f"- {point}")
+                else:
+                    st.caption("（没有要点）")
+
+
+def show_table(rows):
+    """桌面视图：一张 5 列表格。"""
+    st.dataframe(
+        [
+            {
+                "序号": row["index"],
+                "标题": row["title"],
+                "一句话摘要": row["summary"],
+                "3 个要点": format_points(row["points"]),
+                "状态": row["status"],
+            }
+            for row in rows
+        ],
+        hide_index=True,
+        use_container_width=True,
+    )
 
 st.set_page_config(page_title="链接摘要对比表", page_icon="🔗", layout="wide")
 load_dotenv()  # fetch.py 导入时已读过一次；这里再读，方便运行中新写 .env
 
 st.title("链接摘要对比表")
+
+view = st.radio(
+    "视图",
+    [VIEW_CARDS, VIEW_TABLE],
+    horizontal=True,
+    label_visibility="collapsed",
+)
 
 if not os.getenv("DEEPSEEK_API_KEY"):
     st.error(
@@ -27,7 +86,11 @@ if not os.getenv("DEEPSEEK_API_KEY"):
         "DEEPSEEK_API_KEY=sk-... ，保存后刷新页面。没有密钥时每条都会记为 FAILED。"
     )
 
-raw = st.text_area("网址列表", placeholder="每行一个网址，最多 5 个", height=150)
+raw = st.text_area(
+    "网址列表",
+    placeholder="每行一个网址；也可以直接粘贴带标题的分享文字，会自动提取链接",
+    height=150,
+)
 
 urls = [line.strip() for line in raw.splitlines() if line.strip()]
 if len(urls) > MAX_LINKS:
@@ -38,9 +101,10 @@ if st.button("开始生成", type="primary", disabled=not urls):
     total, rows = len(urls), []
     bar = st.progress(0.0, text=f"准备处理 {total} 个链接…")
 
-    for index, url in enumerate(urls, start=1):
+    for index, line in enumerate(urls, start=1):
         bar.progress((index - 1) / total, text=f"第 {index}/{total} 个：正在抓取…")
-        rows.append(process_link(index, url))  # 单条失败只写进该行状态，不中断
+        # 链接提取在 process_link 里做；单条失败（含没有链接）只写进该行状态，不中断
+        rows.append(process_link(index, line))
         bar.progress(index / total, text=f"第 {index}/{total} 个：完成")
 
     bar.empty()
@@ -58,20 +122,11 @@ if not rows:
 if tuple(urls) != st.session_state.get(URLS_KEY):
     st.info("输入已改动，点“开始生成”才会重新抓取；下面是上一次的结果。")
 
-st.dataframe(
-    [
-        {
-            "序号": row["index"],
-            "标题": row["title"],
-            "一句话摘要": row["summary"],
-            "3 个要点": format_points(row["points"]),
-            "状态": row["status"],
-        }
-        for row in rows
-    ],
-    hide_index=True,
-    width="stretch",
-)
+# 卡片循环只在“卡片”视图执行；表格视图下不渲染任何卡片
+if view == VIEW_CARDS:
+    show_cards(rows)
+elif view == VIEW_TABLE:
+    show_table(rows)
 
 st.download_button(
     "下载 Markdown",

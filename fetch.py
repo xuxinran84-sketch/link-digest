@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -31,6 +32,13 @@ REPORT_TABLE_HEAD = [
 ]
 CIRCLED = "①②③"
 
+# 从粘贴的分享文字里抠链接：只认 URL 允许的 ASCII 字符，中文和空格自然成为结束符
+URL_PATTERN = re.compile(
+    r"https?://[\w\-.~:/?#\[\]@!$&'()*+,;=%]+", re.IGNORECASE | re.ASCII
+)
+URL_TRAILING_CHARS = ".,;:!?'\"`"  # 粘在链接后面、永远不属于链接的标点
+URL_CLOSERS = {")": "(", "]": "[", "}": "{"}  # 分享文字常把链接包在括号里
+
 API_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-chat"
 MAX_BODY_CHARS = 3000
@@ -59,6 +67,25 @@ def clean_text(text):
     """把多行文本压成一行，去掉多余空白。"""
     lines = [line.strip() for line in text.splitlines()]
     return " ".join(line for line in lines if line)
+
+
+def extract_url(line):
+    """从一行文本里提取第一个 http/https 链接；提取不到返回 None。
+
+    用户常把“标题 + 链接 + 一句话”整段粘进来，所以先按 URL 允许的字符整段取出
+    （中文、空格、全角标点都会自然终结匹配），再去掉粘贴文字常带的收尾标点；
+    右括号只在没有配对时才去掉，避免砍掉维基类链接自带的 “(...)”。
+    """
+    match = URL_PATTERN.search(line or "")
+    if not match:
+        return None
+
+    url = match.group(0).rstrip(URL_TRAILING_CHARS)
+    while url and url[-1] in URL_CLOSERS:
+        if url.count(url[-1]) <= url.count(URL_CLOSERS[url[-1]]):
+            break
+        url = url[:-1].rstrip(URL_TRAILING_CHARS)
+    return url
 
 
 def extract_page(html):
@@ -151,18 +178,20 @@ def format_points(points):
     return " ".join(f"{CIRCLED[i]}{point}" for i, point in enumerate(points[:len(CIRCLED)]))
 
 
-def process_link(index, url):
-    """处理一条链接：抓取 → 内容过少检测 → 摘要，返回一条结构化结果。
+def process_link(index, line):
+    """处理一条输入：提取链接 → 抓取 → 内容过少检测 → 摘要，返回一条结构化结果。
 
     单条出错不抛异常，只把原因写进 status（与 report.md 的约定一致）：
-    抓取失败时 title 填网址，摘要失败时 title 保留页面标题，要点留空。
+    输入里提取不到链接时 status 记 "FAILED 没有识别到链接"；
+    抓取失败时 title 填链接，摘要失败时 title 保留页面标题，要点留空。
     返回 dict：index / url / title / summary / points / status，
     另附 body_len、preview、thin_reason 供命令行打印日志。
     """
+    url = extract_url(line)
     result = {
         "index": index,
-        "url": url,
-        "title": url,
+        "url": url or line,
+        "title": url or line,
         "summary": "",
         "points": [],
         "status": "OK",
@@ -170,6 +199,11 @@ def process_link(index, url):
         "preview": "",
         "thin_reason": "",
     }
+
+    if not url:
+        # 整段粘贴的文字里都没有链接：只标这一行，其他行照常处理
+        result["status"] = "FAILED 没有识别到链接"
+        return result
 
     try:
         title, body = fetch_one(url)
