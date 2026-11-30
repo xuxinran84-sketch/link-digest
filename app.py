@@ -108,7 +108,7 @@ def show_table(rows):
 st.set_page_config(page_title="链接摘要对比表", page_icon="🔗", layout="wide")
 load_dotenv()  # fetch.py 导入时已读过一次；这里再读，方便运行中新写 .env
 
-st.title("链接摘要对比表")
+st.title("链接摘要对比表v2")
 
 view = st.radio(
     "视图",
