@@ -24,6 +24,11 @@ HEADERS = {
     )
 }
 REMOVE_TAGS = ["script", "style", "nav", "footer"]
+# 正文优先取这两类 meta：顺序即优先级
+DESCRIPTION_META = (
+    {"name": re.compile(r"^description$", re.IGNORECASE)},
+    {"property": re.compile(r"^og:description$", re.IGNORECASE)},
+)
 
 REPORT_FILE = "report.md"
 REPORT_TITLE = "# 网页抓取与摘要报告"
@@ -43,10 +48,15 @@ URL_CLOSERS = {")": "(", "]": "[", "}": "{"}  # 分享文字常把链接包在�
 API_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-chat"
 MAX_BODY_CHARS = 3000
+NO_CONTENT_SUMMARY = "该页面没有可摘要的正文"
 SUMMARY_PROMPT = (
     "你是网页摘要助手。阅读下面的网页正文，只返回 JSON，不要任何多余文字、解释或代码块标记。\n"
     '格式：{"summary": "一句话摘要", "points": ["要点1", "要点2", "要点3"]}\n'
-    "要求：摘要不超过 40 字；points 固定 3 个，每个不超过 20 字。"
+    "要求：\n"
+    "1. 摘要不超过 40 字；points 最多 3 个，每个不超过 20 字。\n"
+    "2. 只提取正文本身的观点、事实和信息，不要复述标题、导航或页面结构。\n"
+    "3. 禁止把播放量、点赞数、视频时长、UP主名字、发布时间、评论数这类元数据当要点。\n"
+    f'4. 正文里没有实质内容时，points 返回空数组 []，summary 固定写“{NO_CONTENT_SUMMARY}”。'
 )
 
 
@@ -89,16 +99,36 @@ def extract_url(line):
     return url
 
 
-def extract_page(html):
-    """从 HTML 里提取标题和正文纯文本。"""
-    soup = BeautifulSoup(html, "html.parser")
+def extract_description(soup):
+    """取 <meta name="description"> 或 <meta property="og:description"> 的内容；都没有返回空串。"""
+    for attrs in DESCRIPTION_META:
+        tag = soup.find("meta", attrs=attrs)
+        if tag:
+            content = clean_text(tag.get("content") or "")
+            if content:
+                return content
+    return ""
 
-    for tag in soup(REMOVE_TAGS):
-        tag.decompose()
+
+def extract_page(html):
+    """从 HTML 里提取标题和正文纯文本。
+
+    正文优先用 meta description / og:description：这两处放的就是站点自己写的内容概述，
+    比整页文本干净，不会把“播放量 99 万”“UP主：xxx”这类侧栏元数据带进摘要；
+    两者都没有时，才回退到整页纯文本。
+    """
+    soup = BeautifulSoup(html, "html.parser")
 
     title = clean_text(soup.title.get_text()) if soup.title else ""
     if not title:
         title = "(无标题)"
+
+    description = extract_description(soup)
+    if description:
+        return title, description
+
+    for tag in soup(REMOVE_TAGS):
+        tag.decompose()
 
     body = clean_text(soup.get_text(separator="\n"))
     return title, body
@@ -163,7 +193,8 @@ def summarize(title, body):
     if isinstance(raw_points, str):
         raw_points = [raw_points]
     points = [str(p).strip() for p in raw_points if str(p).strip()]
-    if not summary or not points:
+    # 正文没有实质内容时允许 points 为空，summary 必须是那句固定提示
+    if not summary or (not points and summary != NO_CONTENT_SUMMARY):
         print(f"    原始返回：{content}")
         raise ValueError("JSON 里缺 summary 或 points")
     return summary, points[:3]
