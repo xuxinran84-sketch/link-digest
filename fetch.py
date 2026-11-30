@@ -48,7 +48,6 @@ URL_CLOSERS = {")": "(", "]": "[", "}": "{"}  # 分享文字常把链接包在�
 API_URL = "https://api.deepseek.com/chat/completions"
 MODEL = "deepseek-chat"
 MAX_BODY_CHARS = 3000
-NO_CONTENT_SUMMARY = "该页面没有可摘要的正文"
 SUMMARY_PROMPT = (
     "你是网页摘要助手。阅读下面的网页正文，只返回 JSON，不要任何多余文字、解释或代码块标记。\n"
     '格式：{"summary": "一句话摘要", "points": ["要点1", "要点2", "要点3"]}\n'
@@ -56,7 +55,7 @@ SUMMARY_PROMPT = (
     "1. 摘要不超过 40 字；points 最多 3 个，每个不超过 20 字。\n"
     "2. 只提取正文本身的观点、事实和信息，不要复述标题、导航或页面结构。\n"
     "3. 禁止把播放量、点赞数、视频时长、UP主名字、发布时间、评论数这类元数据当要点。\n"
-    f'4. 正文里没有实质内容时，points 返回空数组 []，summary 固定写“{NO_CONTENT_SUMMARY}”。'
+    "4. 只有当正文确实是导航/列表/空壳时才返回空要点；正常文章必须有 3 个要点。"
 )
 
 
@@ -113,25 +112,28 @@ def extract_description(soup):
 def extract_page(html):
     """从 HTML 里提取标题和正文纯文本。
 
-    正文优先用 meta description / og:description：这两处放的就是站点自己写的内容概述，
-    比整页文本干净，不会把“播放量 99 万”“UP主：xxx”这类侧栏元数据带进摘要；
-    两者都没有时，才回退到整页纯文本。
+    正文照旧取整页文本（先去掉 script/style/nav/footer）；只有当整页文本短于
+    THIN_MIN_CHARS 时，才把 meta description / og:description 补在正文前面——
+    这种页面多是正文靠 JS 渲染，站点自己写的概述比一段残缺文本更有信息。
+    正文够长时完全忽略 meta description，避免它把真实正文挤掉。
     """
     soup = BeautifulSoup(html, "html.parser")
+
+    for tag in soup(REMOVE_TAGS):
+        tag.decompose()
 
     title = clean_text(soup.title.get_text()) if soup.title else ""
     if not title:
         title = "(无标题)"
 
-    description = extract_description(soup)
-    if description:
-        return title, description
-
-    for tag in soup(REMOVE_TAGS):
-        tag.decompose()
-
     body = clean_text(soup.get_text(separator="\n"))
-    return title, body
+    if len(body) >= THIN_MIN_CHARS:
+        return title, body
+
+    description = extract_description(soup)
+    if not description:
+        return title, body
+    return title, f"{description}\n{body}" if body else description
 
 
 def fetch_one(url):
@@ -193,10 +195,9 @@ def summarize(title, body):
     if isinstance(raw_points, str):
         raw_points = [raw_points]
     points = [str(p).strip() for p in raw_points if str(p).strip()]
-    # 正文没有实质内容时允许 points 为空，summary 必须是那句固定提示
-    if not summary or (not points and summary != NO_CONTENT_SUMMARY):
+    if not summary:
         print(f"    原始返回：{content}")
-        raise ValueError("JSON 里缺 summary 或 points")
+        raise ValueError("JSON 里缺 summary")
     return summary, points[:3]
 
 
@@ -216,7 +217,8 @@ def process_link(index, line):
     单条出错不抛异常，只把原因写进 status（与 report.md 的约定一致）：
     输入里提取不到链接、或提取到的不是 http(s) 链接时，status 记
     "FAILED 没有识别到有效链接"，绝不把用户原文当 URL 传给 requests；
-    抓取失败时 title 填链接，摘要失败时 title 保留页面标题，要点留空。
+    抓取失败时 title 填链接，摘要失败时 title 保留页面标题；模型没给要点时
+    status 记 "OK 无要点"，摘要照常保留。
     返回 dict：index / url / title / summary / points / status，
     另附 body_len、preview、thin_reason 供命令行打印日志。
     """
@@ -264,6 +266,9 @@ def process_link(index, line):
 
     if result["thin_reason"]:
         result["status"] = f"THIN {result['thin_reason']}"
+    # 模型给了摘要却没给要点：不算失败，标出来即可
+    if not result["points"]:
+        result["status"] = "OK 无要点"
     return result
 
 
